@@ -116,16 +116,44 @@ jobs:
           echo "$ANDROID_HOME/build-tools/35.0.0" >> "$GITHUB_PATH"
 
       - name: Sign APK with cached keystore
+        env:
+          DIAG_KS_PASS: ${{ secrets.KEYSTORE_PASSWORD }}
+          DIAG_KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
         run: |
           set -eu
           mkdir -p signed
           cp "$RUNNER_TEMP/keystore/fork-release.jks" ./fork-release.jks
+
+          # 诊断：列出 keystore 中的条目类型（私钥条目 = PrivateKeyEntry）
+          echo "===== keystore 条目诊断 ====="
+          file fork-release.jks || true
+          keytool -list -keystore fork-release.jks -storepass "$DIAG_KS_PASS" 2>&1 | sed 's/^/  /' || true
+
+          # 自动探测真正的私钥别名，避免 KEY_ALIAS 指向证书条目导致签名失败
+          DETECTED_ALIAS="$(keytool -list -keystore fork-release.jks -storepass "$DIAG_KS_PASS" 2>/dev/null \
+            | sed -n 's/^\([^,]*\), [A-Za-z][A-Za-z]*, PrivateKeyEntry.*/\1/p' | head -n 1)"
+          echo "探测到私钥条目: $([ -n "$DETECTED_ALIAS" ] && echo yes || echo no)"
+
           for apk in $(find artifacts -name '*.apk'); do
             echo "Signing $apk"
-            apksigner sign \
-              --ks fork-release.jks --ks-key-alias "$KS_ALIAS" \
-              --ks-pass "pass:$KS_PASS" --key-pass "pass:$KEY_PASS" \
-              --out "signed/$(basename "$apk")" "$apk"
+            SIGNED=0
+            # 优先用配置的 alias，其次用探测到的 alias；key-pass 依次尝试 KEY_PASSWORD / KEYSTORE_PASSWORD
+            for alias in "$KS_ALIAS" "$DETECTED_ALIAS"; do
+              [ -z "$alias" ] && continue
+              for keyp in "$KEY_PASS" "$KS_PASS"; do
+                [ -z "$keyp" ] && continue
+                if apksigner sign \
+                    --ks fork-release.jks --ks-key-alias "$alias" \
+                    --ks-pass "pass:$KS_PASS" --key-pass "pass:$keyp" \
+                    --out "signed/$(basename "$apk")" "$apk"; then
+                  echo "签名成功（alias 与密钥口令组合已解析）"
+                  SIGNED=1
+                  break
+                fi
+              done
+              [ "$SIGNED" -eq 1 ] && break
+            done
+            [ "$SIGNED" -eq 1 ] || { echo "所有 alias/口令组合均签名失败" >&2; exit 1; }
           done
           apksigner verify signed/*.apk
           ls -la signed
