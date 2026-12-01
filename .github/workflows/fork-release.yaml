@@ -131,14 +131,14 @@ jobs:
 
           # 自动探测真正的私钥别名，避免 KEY_ALIAS 指向证书条目导致签名失败
           DETECTED_ALIAS="$(keytool -list -keystore fork-release.jks -storepass "$DIAG_KS_PASS" 2>/dev/null \
-            | sed -n 's/^\([^,]*\), [A-Za-z][A-Za-z]*, PrivateKeyEntry.*/\1/p' | head -n 1)"
+            | sed -n 's/^\([^,]*\), .*PrivateKeyEntry.*/\1/p' | head -n 1)"
           echo "探测到私钥条目: $([ -n "$DETECTED_ALIAS" ] && echo yes || echo no)"
 
           for apk in $(find artifacts -name '*.apk'); do
             echo "Signing $apk"
             SIGNED=0
-            # 优先用配置的 alias，其次用探测到的 alias；key-pass 依次尝试 KEY_PASSWORD / KEYSTORE_PASSWORD
-            for alias in "$KS_ALIAS" "$DETECTED_ALIAS"; do
+            # 探测到的真实私钥 alias 优先（配置的 KEY_ALIAS 可能指向证书条目）
+            for alias in "$DETECTED_ALIAS" "$KS_ALIAS"; do
               [ -z "$alias" ] && continue
               for keyp in "$KEY_PASS" "$KS_PASS"; do
                 [ -z "$keyp" ] && continue
