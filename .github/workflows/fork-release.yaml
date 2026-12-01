@@ -57,22 +57,41 @@ jobs:
       - name: Restore signing keystore
         env:
           KS_B64: ${{ secrets.FORK_SIGNING_KEYSTORE }}
+          NEW_KS_B64: ${{ secrets.KEYSTORE_BASE64 }}
+          NEW_KS_PASS: ${{ secrets.KEYSTORE_PASSWORD }}
+          NEW_KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          NEW_KEY_PASS: ${{ secrets.KEY_PASSWORD }}
         run: |
           set -eu
           mkdir -p "$RUNNER_TEMP/keystore"
           KS="$RUNNER_TEMP/keystore/fork-release.jks"
-          if [ -n "$KS_B64" ]; then
-            # 优先用仓库 Secret 里的固定密钥：永久有效，不受缓存过期影响
+          if [ -n "$NEW_KS_B64" ]; then
+            # 优先使用新配置的四个签名 Secret
+            printf '%s' "$NEW_KS_B64" | base64 -d > "$KS"
+            echo "使用新配置的 KEYSTORE_BASE64 签名密钥"
+            printf 'KS_ALIAS=%s\n' "$NEW_KEY_ALIAS" >> "$GITHUB_ENV"
+            printf 'KS_PASS=%s\n' "$NEW_KS_PASS" >> "$GITHUB_ENV"
+            printf 'KEY_PASS=%s\n' "$NEW_KEY_PASS" >> "$GITHUB_ENV"
+          elif [ -n "$KS_B64" ]; then
             printf '%s' "$KS_B64" | base64 -d > "$KS"
             echo "使用仓库 Secret 中的固定签名密钥"
+            printf 'KS_ALIAS=fork\n' >> "$GITHUB_ENV"
+            printf 'KS_PASS=android\n' >> "$GITHUB_ENV"
+            printf 'KEY_PASS=android\n' >> "$GITHUB_ENV"
           elif [ -s "$KS" ]; then
             echo "复用缓存的签名密钥"
+            printf 'KS_ALIAS=fork\n' >> "$GITHUB_ENV"
+            printf 'KS_PASS=android\n' >> "$GITHUB_ENV"
+            printf 'KEY_PASS=android\n' >> "$GITHUB_ENV"
           else
             echo "缓存中没有密钥，生成新的（本次构建结束时会写入缓存供后续复用）"
             keytool -genkeypair -keystore "$KS" \
               -alias fork -keyalg RSA -keysize 2048 -validity 10950 \
               -storepass android -keypass android \
               -dname "CN=Syncthing-Fork CI" -noprompt
+            printf 'KS_ALIAS=fork\n' >> "$GITHUB_ENV"
+            printf 'KS_PASS=android\n' >> "$GITHUB_ENV"
+            printf 'KEY_PASS=android\n' >> "$GITHUB_ENV"
           fi
 
       - name: Download unsigned APK
@@ -104,8 +123,8 @@ jobs:
           for apk in $(find artifacts -name '*.apk'); do
             echo "Signing $apk"
             apksigner sign \
-              --ks fork-release.jks --ks-key-alias fork \
-              --ks-pass pass:android --key-pass pass:android \
+              --ks fork-release.jks --ks-key-alias "$KS_ALIAS" \
+              --ks-pass "pass:$KS_PASS" --key-pass "pass:$KEY_PASS" \
               --out "signed/$(basename "$apk")" "$apk"
           done
           apksigner verify signed/*.apk
